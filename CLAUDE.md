@@ -2,7 +2,7 @@
 
 # Employees Admin Panel — قواعد الأداة
 
-![version](https://img.shields.io/badge/version-v1.2.0-blue)
+![version](https://img.shields.io/badge/version-v2.3.0-blue)
 
 أداة **قطعتين**: Worker على Cloudflare + واجهة HTML على GitHub Pages.
 
@@ -12,8 +12,8 @@
 | رابط الـ Worker | `https://employees-admin-panel-worker.ecommoda-dev.workers.dev` |
 | رابط الواجهة | `https://ecommoda-dev.github.io/Employees-Admin-Panel/` |
 | `tool` في D1 | `employees_admin` |
-| نسخة الـ Worker | v2.2.1 |
-| نسخة الـ HTML | v2.2.1 |
+| نسخة الـ Worker | v2.3.0 |
+| نسخة الـ HTML | v2.3.0 |
 
 > ℹ️ **نسخة الـ Worker ≠ نسخة الـ HTML معماريًا** — قطعتين منفصلتين، والاختلاف
 > بينهم طبيعي. **بس من v2.2.0 الرقمين لازم يتحرّكوا مع بعض في نفس التسليم**،
@@ -247,11 +247,19 @@ git show 3256abd:index.html > /tmp/index-2.1.2.html
 
 | المهارة | الإصدار وقت آخر تعديل |
 |---|---|
-| ecommoda-worker-builder | v3.7.0 |
+| ecommoda-worker-builder | v4.6.1 |
 | ecommoda-html-builder | v2.2.0 |
 | ecommoda-constants | v3.1.0 |
 
-آخر مطابقة: 24-09-2026 · `index.js` v2.2.1 · `index.html` v2.2.1
+آخر مطابقة: 28-12-2026 · `index.js` v2.3.0 · `index.html` v2.3.0
+
+> **تعديل 28-12-2026 (v2.3.0):** مواءمة `index.js` مع `ecommoda-worker-builder`
+> v4.6.1 — حارس `WORKER_SECRET` الغايب قبل فحص الـ Bearer · `get_logs` بترتيب
+> server-side (`sortBy`/`sortDir` اختياريين، قائمة بيضاء + كاسر تعادل `id`) ·
+> حراسة `parseInt` (`Number.isFinite` + clamp) في `get_logs` و`get_access_log` ·
+> `get_logs_export` بيرجّع `cap`/`total`/`truncated` · `check-log-values.mjs` → v3.2.
+> الواجهة: `TOOL_VERSION` اتحرّك بس عشان يفضل مطابق للـ Worker (`checkWorkerVersion()`
+> بتقارن بالتساوي) — مفيش تعديل وظيفي، و`ecommoda-html-builder` ما اتراجعش.
 
 > **تعديل 24-09-2026 (v2.2.1):** تطبيق الطبقة ٥ — الحارس الديناميكي لقيم
 > اللوج (`ecommoda-worker-builder` Step 7-ج) — `LOG_REGISTRY` جوّه
@@ -270,6 +278,6 @@ git show 3256abd:index.html > /tmp/index-2.1.2.html
 > مصدر الحقيقة = الملف ده. (بصمة الـ HTML بتوصل للمنشور عادي — Pages بتخدم
 > الملف خام.)
 
-آخر تحديث: 24-09-2026
+آخر تحديث: 28-12-2026 — v2.3.0 (worker-builder v4.6.1: حارس السر · ترتيب السجل server-side · حراسة parseInt · عقد التصدير cap/total/truncated · التشيك v3.2)
 
 </div>

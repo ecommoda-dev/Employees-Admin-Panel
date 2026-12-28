@@ -31,14 +31,23 @@
 //     (مفيش رفض كتابة أبدًا) + UPSERT صامت في log_value_alerts بعد الكتابة
 //   - check-log-values.mjs اتستبدل بالنسخة المصلَّحة (بتمسك type shorthand)
 //
-// skills: worker-builder v3.7.0 · constants v3.1.0 — 24-09-2026
+// v2.3.0 — مواءمة مع ecommoda-worker-builder v4.6.1:
+//   - حارس WORKER_SECRET الغايب قبل فحص الـ Bearer (Step 8) — "Bearer undefined" كان بيعدّي
+//   - get_logs: ترتيب server-side بـ orderByClause (قائمة بيضاء + كاسر تعادل) و sortBy/sortDir
+//     اختياريين — من غيرهم الترتيب هو هو (timestamp DESC) + id DESC ككاسر تعادل
+//   - parseInt بحراسة Number.isFinite + clamp في get_logs و get_access_log (نفس الافتراضي والسقف)
+//   - get_access_log: كاسر تعادل id DESC بعد timestamp DESC (الترتيب الأساسي ما اتغيّرش)
+//   - get_logs_export بيرجّع cap/total/truncated جنب entries (إضافة — entries زي ما هي)
+//   - check-log-values.mjs → v3.2
+//
+// skills: worker-builder v4.6.1 · constants v3.1.0 — 28-12-2026
 // ══════════════════════════════════════════════════════
 
 // ══════════════════════════════════════════════════════
 // §CONSTANTS
 // ══════════════════════════════════════════════════════
 const TOOL_NAME      = 'employees_admin';
-const WORKER_VERSION = 'v2.2.1';   // بيترجع من ?action=get_config — الواجهة بتقارنه بنسختها
+const WORKER_VERSION = 'v2.3.0';   // بيترجع من ?action=get_config — الواجهة بتقارنه بنسختها
 
 // أنواع إجراءات التدقيق (audit) — تُستخدم كـ type في جدول logs
 const ADMIN_ACTIONS = {
@@ -221,6 +230,8 @@ async function getLogs(db, {
   search   = null,
   limit    = 100,
   offset   = 0,
+  sortBy   = null,
+  sortDir  = null,
 } = {}) {
   let sql = "SELECT * FROM logs WHERE type NOT IN ('login','logout')";
   const b = [];
@@ -233,10 +244,27 @@ async function getLogs(db, {
     b.push(`%${search}%`, `%${search}%`);
   }
 
-  sql += ' ORDER BY timestamp DESC LIMIT ? OFFSET ?';
+  sql += orderByClause(sortBy, sortDir) + ' LIMIT ? OFFSET ?';
   b.push(Math.min(limit, 100), offset);
 
   return (await db.prepare(sql).bind(...b).all()).results;
+}
+
+// ⚠️ قائمة **مقفولة** — القيمة جاية من العميل وبتتلزق في نص SQL مباشرةً
+//    (ORDER BY مابيقبلش bind). أي قيمة بره القايمة بترجع للافتراضي بدون خطأ.
+//    (references/shared-functions.md — من غير `machine` لأن الأداة مالهاش ماكينة)
+const LOG_SORT_COLUMNS = {
+  date: 'timestamp', time: 'timestamp', employee: 'employee', orderName: 'order_name',
+  result: `json_extract(extra, '$.result')`,
+};
+
+// الافتراضي (من غير sortBy/sortDir) = `ORDER BY timestamp DESC, id DESC` — نفس ترتيب ما قبل v2.3.0
+// + كاسر تعادل id عشان صفين بنفس الـ timestamp مايتبدّلوش بين الصفحات.
+function orderByClause(sortBy, sortDir) {
+  const col = LOG_SORT_COLUMNS[String(sortBy || '')] || 'timestamp';
+  const dir = String(sortDir || '').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+  return col === 'timestamp' ? ` ORDER BY timestamp ${dir}, id ${dir}`
+                             : ` ORDER BY ${col} ${dir}, timestamp DESC, id DESC`;
 }
 
 /**
@@ -279,10 +307,12 @@ async function getLogsExport(db, {
     b.push(`%${search}%`, `%${search}%`);
   }
 
-  sql += ' ORDER BY timestamp DESC LIMIT 2000';
+  sql += ' ORDER BY timestamp DESC LIMIT ?';
 
-  return (await db.prepare(sql).bind(...b).all()).results;
+  return (await db.prepare(sql).bind(...b, LOG_EXPORT_MAX).all()).results;
 }
+
+const LOG_EXPORT_MAX = 2000;   // سقف التصدير — بيرجع للواجهة كـ `cap` (shared-functions.md · عقد get_logs_export)
 
 // ════════════════════════════════════════════════════════════
 // §LOG-REG — الحارس الديناميكي لقيم اللوج (الطبقة ٥ — worker-builder Step 7-ج)
@@ -353,7 +383,13 @@ export default {
       return new Response(null, { status: 204, headers: getCORS(request) });
     }
 
-    // 2. WORKER_SECRET check — دايماً ثاني حاجة (لا استثناءات — ولا حتى get_employees)
+    // 2. حارس السر الغايب — قبل فحص الـ auth بالظبط (worker-builder Step 8).
+    //    من غيره WORKER_SECRET الناقص بيخلّي الشرط تحت يقبل "Bearer undefined" حرفيًا.
+    if (typeof env.WORKER_SECRET !== 'string' || !env.WORKER_SECRET.trim()) {
+      return json({ ok: false, error: 'WORKER_SECRET غير مضبوط على الـ Worker', step: 'env' }, 500, request);
+    }
+
+    // 3. WORKER_SECRET check — دايماً قبل أي action (لا استثناءات — ولا حتى get_employees)
     const auth = request.headers.get('Authorization');
     if (!auth || auth !== `Bearer ${env.WORKER_SECRET}`) {
       return json({ ok: false, error: 'Unauthorized' }, 401, request);
@@ -704,8 +740,11 @@ export default {
         const type     = url.searchParams.get('type')     || '';      // 'login' | 'logout' | '' = كلاهما
         const dateFrom = url.searchParams.get('date_from') || '';     // YYYY-MM-DD
         const dateTo   = url.searchParams.get('date_to')   || '';     // YYYY-MM-DD
-        const limit    = Math.min(parseInt(url.searchParams.get('limit') || '300'), 1000);
-        const offset   = Math.max(parseInt(url.searchParams.get('offset') || '0'), 0);
+        // 🔴 parseInt('abc') → NaN → بيوصل لـ D1 كـ bind (shared-functions.md) — نفس الافتراضي (300) والسقف (1000)
+        const limitRaw  = parseInt(url.searchParams.get('limit')  || '300', 10);
+        const offsetRaw = parseInt(url.searchParams.get('offset') || '0',   10);
+        const limit    = Number.isFinite(limitRaw)  ? Math.min(Math.max(limitRaw, 1), 1000) : 300;
+        const offset   = Number.isFinite(offsetRaw) ? Math.max(offsetRaw, 0) : 0;
 
         let sql = `SELECT timestamp, tool, type, employee, notes
                    FROM logs WHERE type IN ('login','logout')`;
@@ -717,7 +756,8 @@ export default {
         if (dateFrom) { sql += ' AND date(timestamp) >= ?'; b.push(dateFrom); }
         if (dateTo)   { sql += ' AND date(timestamp) <= ?'; b.push(dateTo); }
 
-        sql += ' ORDER BY timestamp DESC LIMIT ? OFFSET ?';
+        // كاسر تعادل id DESC — الترتيب الأساسي (timestamp DESC) هو هو
+        sql += ' ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?';
         b.push(limit, offset);
 
         const res = await env.DB.prepare(sql).bind(...b).all();
@@ -739,13 +779,18 @@ export default {
       // get_logs / get_logs_count / get_logs_export القياسية —
       // بتستبعد login/logout تلقائياً وتعرض فقط add/update/disable/enable/reset_pin/delete
       if (action === 'get_logs') {
+        // 🔴 parseInt('abc') → NaN → بيوصل لـ D1 كـ bind (shared-functions.md)
+        const limitRaw  = parseInt(url.searchParams.get('limit')  || '100', 10);
+        const offsetRaw = parseInt(url.searchParams.get('offset') || '0',   10);
         const entries = await getLogs(env.DB, {
           tool:     url.searchParams.get('tool')     || TOOL_NAME,
           employee: url.searchParams.get('employee') || null,
           type:     url.searchParams.get('type')     || null,
           search:   url.searchParams.get('search')   || null,
-          limit:    Math.min(parseInt(url.searchParams.get('limit') || '100'), 100),
-          offset:   Math.max(parseInt(url.searchParams.get('offset') || '0'), 0),
+          limit:    Number.isFinite(limitRaw)  ? Math.min(Math.max(limitRaw, 1), 100) : 100,
+          offset:   Number.isFinite(offsetRaw) ? Math.max(offsetRaw, 0) : 0,
+          sortBy:   url.searchParams.get('sortBy'),    // اختياري — قائمة بيضاء في orderByClause
+          sortDir:  url.searchParams.get('sortDir'),   // 'asc' | غير كده = DESC
         });
         return json({ ok: true, entries }, 200, request);
       }
@@ -760,12 +805,18 @@ export default {
       }
 
       if (action === 'get_logs_export') {
-        const entries = await getLogsExport(env.DB, {
+        // عقد get_logs_export: الصفوف **والحقيقة** مع بعض — العدّ بنفس الفلاتر بالظبط
+        const filters = {
           tool:     url.searchParams.get('tool')     || TOOL_NAME,
           employee: url.searchParams.get('employee') || null,
           search:   url.searchParams.get('search')   || null,
-        });
-        return json({ ok: true, entries }, 200, request);
+        };
+        const [entries, total] = await Promise.all([
+          getLogsExport(env.DB, filters),
+          getLogsCount(env.DB, filters),
+        ]);
+        return json({ ok: true, entries, cap: LOG_EXPORT_MAX, total,
+                      truncated: total > LOG_EXPORT_MAX }, 200, request);
       }
       // ──────────────────────────────────────────────────────
 
